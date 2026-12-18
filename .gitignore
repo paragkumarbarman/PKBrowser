@@ -1,0 +1,38 @@
+# Dependencies & build artifacts
+node_modules/
+node_modules.zip
+*.zip
+dist/
+out/
+build/
+
+# Persistent AI chat memory (explicitly excluded from GitHub)
+memory.md
+
+# Secrets, environment variables, keys & certificates
+.env
+.env.*
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+credentials*.json
+secrets*.json
+
+# Runtime logs, user data & partial download files
+*.log
+*.pkdownload
+*.pkmeta.json
+pkbrowser-downloads.json
+pkbrowser-bookmarks.json
+pkbrowser-settings.json
+pkbrowser-security.log
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.tmp
+*.bak

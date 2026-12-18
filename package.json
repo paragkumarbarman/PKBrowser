@@ -1,0 +1,22 @@
+{
+  "name": "pkbrowser",
+  "version": "1.0.0",
+  "description": "PKBrowser - High-speed desktop web browser with 6x multi-connection segmented download accelerator",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/security.test.js && node test/downloader.test.js"
+  },
+  "keywords": [
+    "browser",
+    "electron",
+    "download-accelerator",
+    "multi-connection",
+    "pkbrowser"
+  ],
+  "author": "PKBrowser",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "41.7.1"
+  }
+}
