@@ -1,6 +1,13 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('pkbrowser', {
+  // Custom 3D Window Controls
+  minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
+  toggleMaximizeWindow: () => ipcRenderer.invoke('window:maximize-toggle'),
+  closeWindow: () => ipcRenderer.invoke('window:close'),
+  isWindowMaximized: () => ipcRenderer.invoke('window:is-maximized'),
+  getAppVersion: () => ipcRenderer.invoke('app:get-version'),
+
   // Tab management
   createTab: (url) => ipcRenderer.invoke('tabs:create', url),
   closeTab: (id) => ipcRenderer.invoke('tabs:close', id),
@@ -39,6 +46,23 @@ contextBridge.exposeInMainWorld('pkbrowser', {
   showDownloadedInFolder: (id) => ipcRenderer.invoke('downloads:show-in-folder', id),
   readClipboardUrl: () => ipcRenderer.invoke('clipboard:read-url'),
 
+  // Chrome Extensions Manager
+  listExtensions: () => ipcRenderer.invoke('extensions:list'),
+  installExtensionFolder: () => ipcRenderer.invoke('extensions:install-folder'),
+  installExtensionArchive: () => ipcRenderer.invoke('extensions:install-archive'),
+  toggleExtension: (id) => ipcRenderer.invoke('extensions:toggle', id),
+  removeExtension: (id) => ipcRenderer.invoke('extensions:remove', id),
+
+  // Theme, Gallery Wallpaper & Extracted Color Palette
+  getThemeState: () => ipcRenderer.invoke('theme:get'),
+  saveThemeState: (theme) => ipcRenderer.invoke('theme:save', theme),
+  pickGalleryWallpaper: () => ipcRenderer.invoke('theme:pick-wallpaper'),
+  clearGalleryWallpaper: () => ipcRenderer.invoke('theme:clear-wallpaper'),
+
+  // In-App GitHub Updater & Performance Telemetry
+  checkForUpdates: (force) => ipcRenderer.invoke('updater:check', Boolean(force)),
+  getPerfMetrics: () => ipcRenderer.invoke('perf:get-metrics'),
+
   // Events from main process
   onTabsUpdated: (cb) => {
     const handler = (_e, state) => cb(state);
@@ -54,6 +78,11 @@ contextBridge.exposeInMainWorld('pkbrowser', {
     const handler = (_e, info) => cb(info);
     ipcRenderer.on('downloads:started-toast', handler);
     return () => ipcRenderer.removeListener('downloads:started-toast', handler);
+  },
+  onWindowStateChanged: (cb) => {
+    const handler = (_e, state) => cb(state);
+    ipcRenderer.on('window:state', handler);
+    return () => ipcRenderer.removeListener('window:state', handler);
   },
   onShortcut: (cb) => {
     const handler = (_e, action) => cb(action);

@@ -9,27 +9,43 @@
 </head>
 <body>
   <div id="browser-chrome">
-    <!-- Tab Strip -->
+    <div id="chrome-wallpaper-layer"></div>
+
+    <!-- Custom 3D Colorful Title Bar & Tab Strip -->
     <div id="tab-strip">
-      <div class="brand-badge" title="PKBrowser - Secure Browser + 6x Multi-Connection Engine">
+      <div class="brand-badge-3d" title="PKBrowser v2.0 — 3D Quantum Browser + 6x Turbo Engine">
         <span class="brand-bolt">&#9889;</span>
         <span class="brand-name">PKBrowser</span>
+        <span id="app-version-pill" class="version-pill">v2.0</span>
       </div>
+
       <div id="tabs-container"></div>
-      <button id="btn-new-tab" class="icon-btn no-drag" title="New Tab (Ctrl+T)">+</button>
-      <div class="window-controls-spacer"></div>
+      <button id="btn-new-tab" class="btn-3d icon-3d no-drag" title="New Tab (Ctrl+T)">+</button>
+
+      <!-- Custom 3D Glossy Window Controls (replaces plain OS/CMD buttons) -->
+      <div class="win-controls-3d no-drag">
+        <button id="btn-win-min" class="win-orb win-orb-min" title="Minimize" aria-label="Minimize">
+          <span class="orb-glyph">&#8211;</span>
+        </button>
+        <button id="btn-win-max" class="win-orb win-orb-max" title="Maximize / Restore" aria-label="Maximize">
+          <span class="orb-glyph">&#9633;</span>
+        </button>
+        <button id="btn-win-close" class="win-orb win-orb-close" title="Close PKBrowser" aria-label="Close">
+          <span class="orb-glyph">&times;</span>
+        </button>
+      </div>
     </div>
 
-    <!-- Navigation Bar -->
+    <!-- 3D Tactile Navigation Bar -->
     <div id="nav-bar">
       <div class="nav-actions">
-        <button id="btn-back" class="nav-btn" title="Back" disabled>&#8592;</button>
-        <button id="btn-forward" class="nav-btn" title="Forward" disabled>&#8594;</button>
-        <button id="btn-reload" class="nav-btn" title="Reload (Ctrl+R)">&#8635;</button>
-        <button id="btn-home" class="nav-btn" title="Home">&#8962;</button>
+        <button id="btn-back" class="btn-3d nav-3d" title="Back" disabled>&#8592;</button>
+        <button id="btn-forward" class="btn-3d nav-3d" title="Forward" disabled>&#8594;</button>
+        <button id="btn-reload" class="btn-3d nav-3d" title="Reload (Ctrl+R)">&#8635;</button>
+        <button id="btn-home" class="btn-3d nav-3d" title="Home">&#8962;</button>
       </div>
 
-      <form id="omnibox-form" class="omnibox-wrap">
+      <form id="omnibox-form" class="omnibox-3d">
         <span id="security-icon" class="security-icon">&#127760;</span>
         <select id="select-search-engine" class="search-engine-select" title="Search Engine">
           <option value="google">Google</option>
@@ -43,78 +59,181 @@
           autocomplete="off"
           placeholder="Search anything or enter website URL..."
         />
+        <span id="tab-load-badge" class="load-pill hidden">0ms</span>
         <button type="button" id="btn-bookmark" class="omnibox-action" title="Bookmark this page">&#9734;</button>
       </form>
 
       <div class="right-actions">
-        <button id="btn-downloads" class="turbo-btn" title="Turbo Download Manager & Paste Link (Ctrl+J)">
+        <button id="btn-downloads" class="btn-3d turbo-btn-3d" title="Turbo 6x Downloads & Paste Link (Ctrl+J)">
           <span class="turbo-bolt">&#9889;</span>
           <span id="turbo-btn-label">Turbo 6x</span>
           <span id="turbo-badge" class="turbo-badge hidden">0</span>
         </button>
-        <button id="btn-find" class="nav-btn" title="Find in Page (Ctrl+F)">&#128269;</button>
-        <button id="btn-bookmarks-toggle" class="nav-btn" title="Toggle Bookmarks Bar">&#9776;</button>
-        <button id="btn-devtools" class="nav-btn" title="Developer Tools (F12)">&lt;/&gt;</button>
+        <button id="btn-extensions" class="btn-3d tool-3d tool-ext" title="Chrome Extensions">EXT</button>
+        <button id="btn-theme" class="btn-3d tool-3d tool-theme" title="3D Themes & Gallery Wallpaper">&#127912;</button>
+        <button id="btn-updates" class="btn-3d tool-3d tool-upd" title="Check Updates & Speed">&#8681;</button>
+        <button id="btn-find" class="btn-3d nav-3d" title="Find in Page (Ctrl+F)">&#128269;</button>
+        <button id="btn-bookmarks-toggle" class="btn-3d nav-3d" title="Toggle Bookmarks Bar">&#9776;</button>
+        <button id="btn-devtools" class="btn-3d nav-3d" title="Developer Tools (F12)">&lt;/&gt;</button>
       </div>
     </div>
 
     <!-- Find in Page Bar -->
     <div id="find-bar" class="hidden">
-      <input id="find-input" type="text" placeholder="Find on page..." autocomplete="off" />
-      <button id="btn-find-prev" class="ghost-btn" title="Previous match">&#9650;</button>
-      <button id="btn-find-next" class="ghost-btn" title="Next match">&#9660;</button>
-      <button id="btn-find-close" class="icon-btn" title="Close Find">&times;</button>
+      <input id="find-input" type="text" placeholder="Find on page (debounced)..." autocomplete="off" />
+      <button id="btn-find-prev" class="btn-3d ghost-3d" title="Previous match">&#9650;</button>
+      <button id="btn-find-next" class="btn-3d ghost-3d" title="Next match">&#9660;</button>
+      <button id="btn-find-close" class="btn-3d icon-3d" title="Close Find">&times;</button>
     </div>
 
     <!-- Bookmarks Bar -->
     <div id="bookmarks-bar"></div>
   </div>
 
-  <!-- Right-side Turbo Download Manager Drawer -->
-  <aside id="downloads-drawer" class="hidden">
+  <!-- Right-side Multi-Panel 3D Studio Drawer -->
+  <aside id="studio-drawer" class="hidden">
     <div class="drawer-header">
-      <div class="drawer-title-group">
-        <span class="drawer-title">&#9889; PK Turbo Downloads</span>
-        <span class="drawer-subtitle">Auto-intercepts downloads &bull; Paste any direct link</span>
+      <div class="drawer-tabs">
+        <button class="drawer-tab active" data-panel="downloads">&#9889; Turbo 6x</button>
+        <button class="drawer-tab" data-panel="extensions">Extensions</button>
+        <button class="drawer-tab" data-panel="theme">&#127912; 3D Theme</button>
+        <button class="drawer-tab" data-panel="updates">Updates</button>
       </div>
-      <button id="btn-close-drawer" class="icon-btn" title="Close Panel">&times;</button>
+      <button id="btn-close-drawer" class="btn-3d icon-3d" title="Close Panel">&times;</button>
     </div>
 
-    <div class="drawer-controls">
-      <form id="direct-download-form" class="direct-url-form">
-        <input
-          id="direct-url-input"
-          type="url"
-          placeholder="Paste file link here for 6x download..."
-          required
-        />
-        <button type="button" id="btn-paste-url" class="ghost-btn paste-btn" title="Paste link from clipboard">Paste</button>
-        <button type="submit" class="primary-btn">6x Go</button>
-      </form>
-      <div id="direct-url-error" class="inline-error hidden"></div>
+    <!-- PANEL 1: TURBO 6X DOWNLOADS -->
+    <section id="panel-downloads" class="drawer-panel">
+      <div class="drawer-controls">
+        <form id="direct-download-form" class="direct-url-form">
+          <input
+            id="direct-url-input"
+            type="url"
+            placeholder="Paste file link here for 6x download..."
+            required
+          />
+          <button type="button" id="btn-paste-url" class="btn-3d ghost-3d paste-btn" title="Paste link from clipboard">Paste</button>
+          <button type="submit" class="btn-3d primary-3d">6x Go</button>
+        </form>
+        <div id="direct-url-error" class="inline-error hidden"></div>
 
-      <div class="settings-row">
-        <label class="setting-item">
-          <span>Connections:</span>
-          <select id="select-connections">
-            <option value="1">1x (Normal)</option>
-            <option value="4">4x Parallel</option>
-            <option value="6" selected>6x Turbo (Default)</option>
-            <option value="8">8x Ultra</option>
-            <option value="12">12x Extreme</option>
-            <option value="16">16x Max</option>
-          </select>
-        </label>
-        <button id="btn-clear-done" class="ghost-btn" title="Remove completed/failed items from list">Clear Done</button>
+        <div class="settings-row">
+          <label class="setting-item">
+            <span>Connections:</span>
+            <select id="select-connections">
+              <option value="1">1x (Normal)</option>
+              <option value="4">4x Parallel</option>
+              <option value="6" selected>6x Turbo (Default)</option>
+              <option value="8">8x Ultra</option>
+              <option value="12">12x Extreme</option>
+              <option value="16">16x Max</option>
+            </select>
+          </label>
+          <button id="btn-clear-done" class="btn-3d ghost-3d" title="Remove completed/failed items">Clear Done</button>
+        </div>
+
+        <div class="folder-row">
+          <span class="folder-label" title="Save folder">Save to: <strong id="save-folder-text">Downloads/PKBrowser</strong></span>
+          <button id="btn-choose-folder" class="btn-3d ghost-3d">Change</button>
+        </div>
       </div>
 
-      <div class="folder-row">
-        <span class="folder-label" title="Save folder">Save to: <strong id="save-folder-text">Downloads/PKBrowser</strong></span>
-        <button id="btn-choose-folder" class="ghost-btn">Change</button>
+      <div id="downloads-skeleton" class="skeleton-stack hidden">
+        <div class="skeleton-card"></div>
+        <div class="skeleton-card"></div>
       </div>
-    </div>
+      <div id="downloads-list" class="panel-scroll"></div>
+      <div id="downloads-pagination" class="pagination-bar hidden">
+        <button id="btn-dl-more" class="btn-3d ghost-3d">Load More</button>
+      </div>
+    </section>
 
-    <div id="downloads-list" class="downloads-list"></div>
+    <!-- PANEL 2: CHROME EXTENSIONS -->
+    <section id="panel-extensions" class="drawer-panel hidden">
+      <div class="drawer-controls">
+        <p class="panel-hint">Install Chrome Manifest V2/V3 extensions from an unpacked folder or a <code>.zip</code> / <code>.crx</code> file.</p>
+        <div class="btn-row">
+          <button id="btn-ext-folder" class="btn-3d primary-3d">+ Unpacked Folder</button>
+          <button id="btn-ext-archive" class="btn-3d accent-3d">+ Install .zip / .crx</button>
+        </div>
+        <div id="ext-error" class="inline-error hidden"></div>
+      </div>
+      <div id="extensions-skeleton" class="skeleton-stack hidden">
+        <div class="skeleton-card"></div>
+        <div class="skeleton-card"></div>
+      </div>
+      <div id="extensions-list" class="panel-scroll"></div>
+    </section>
+
+    <!-- PANEL 3: 3D THEME & GALLERY PALETTE STUDIO -->
+    <section id="panel-theme" class="drawer-panel hidden">
+      <div class="panel-scroll">
+        <div class="studio-card">
+          <h3>3D Color Presets</h3>
+          <div id="theme-presets-grid" class="presets-grid"></div>
+        </div>
+
+        <div class="studio-card">
+          <h3>Gallery Wallpaper &amp; Auto Color Pattern</h3>
+          <p class="panel-hint">Upload PNG, JPG, WebP, or AVIF from your gallery. PKBrowser extracts its dominant color pattern and designs the whole browser UI around it.</p>
+          <div class="btn-row">
+            <button id="btn-pick-wallpaper" class="btn-3d primary-3d">Upload Gallery Image</button>
+            <button id="btn-clear-wallpaper" class="btn-3d ghost-3d">Clear</button>
+          </div>
+          <label class="toggle-row">
+            <input type="checkbox" id="chk-apply-palette" checked />
+            <span>Auto-apply image color pattern to software UI</span>
+          </label>
+          <div id="wallpaper-preview-wrap" class="wallpaper-preview hidden">
+            <img id="wallpaper-preview-img" alt="Gallery wallpaper preview" loading="lazy" />
+          </div>
+          <div id="extracted-swatches" class="swatches-row"></div>
+        </div>
+
+        <div class="studio-card">
+          <h3>Custom Palette &amp; 3D Depth</h3>
+          <div class="color-inputs-grid">
+            <label>Primary <input type="color" id="color-primary" value="#06b6d4" /></label>
+            <label>Secondary <input type="color" id="color-secondary" value="#3b82f6" /></label>
+            <label>Accent <input type="color" id="color-accent" value="#22d3ee" /></label>
+            <label>Surface <input type="color" id="color-surface" value="#11192c" /></label>
+          </div>
+          <label class="slider-row">
+            <span>3D Bevel &amp; Glow Depth (<strong id="depth-val">100%</strong>)</span>
+            <input type="range" id="range-depth3d" min="20" max="150" value="100" />
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- PANEL 4: IN-APP UPDATES & REAL-USER SPEED -->
+    <section id="panel-updates" class="drawer-panel hidden">
+      <div class="panel-scroll">
+        <div class="studio-card">
+          <div class="card-head-row">
+            <h3>Software Update Check</h3>
+            <span id="current-ver-badge" class="dl-tag turbo">v2.0.0</span>
+          </div>
+          <p class="panel-hint">Checks GitHub Releases (with 5-min cache, request dedupe &amp; 10s timeout).</p>
+          <button id="btn-check-updates" class="btn-3d primary-3d">Check for Updates Now</button>
+          <div id="updater-skeleton" class="skeleton-stack hidden" style="margin-top:10px;">
+            <div class="skeleton-card"></div>
+          </div>
+          <div id="updater-result" class="updater-box hidden"></div>
+        </div>
+
+        <div class="studio-card">
+          <h3>Live Performance Telemetry</h3>
+          <div id="perf-metrics-grid" class="metrics-grid">
+            <div class="metric-tile"><span>Memory RSS</span><strong id="metric-rss">-- MB</strong></div>
+            <div class="metric-tile"><span>Tab Load</span><strong id="metric-load">-- ms</strong></div>
+            <div class="metric-tile"><span>UI Render</span><strong id="metric-render">-- ms</strong></div>
+            <div class="metric-tile"><span>Extensions</span><strong id="metric-ext">0</strong></div>
+          </div>
+          <button id="btn-refresh-perf" class="btn-3d ghost-3d" style="margin-top:8px;">Refresh Speed Stats</button>
+        </div>
+      </div>
+    </section>
   </aside>
 
   <script src="app.js"></script>

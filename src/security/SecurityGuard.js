@@ -344,6 +344,66 @@ function isDangerousExecutable(filepath) {
   return DANGEROUS_EXECUTABLE_EXTS.has(ext);
 }
 
+/**
+ * Verifies magic bytes of uploaded gallery wallpapers (PNG, JPEG, WebP, AVIF only).
+ * Blocks disguised executables, HTML/SVG XSS payloads, and polyglot files.
+ */
+function verifyImageMagicBytes(buf, extHint = '') {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) {
+    throw new Error('Invalid or empty image file');
+  }
+  // Max 15 MB wallpaper limit to prevent OOM DoS
+  if (buf.length > 15 * 1024 * 1024) {
+    throw new Error('Image exceeds 15 MB safety limit');
+  }
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&
+    buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a
+  ) {
+    return { mime: 'image/png', ext: '.png' };
+  }
+
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { mime: 'image/jpeg', ext: '.jpg' };
+  }
+
+  // WebP: RIFF....WEBP
+  if (
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return { mime: 'image/webp', ext: '.webp' };
+  }
+
+  // AVIF: ....ftypavif or ....ftypavis
+  if (
+    buf.subarray(4, 8).toString('ascii') === 'ftyp' &&
+    (buf.subarray(8, 12).toString('ascii') === 'avif' || buf.subarray(8, 12).toString('ascii') === 'avis')
+  ) {
+    return { mime: 'image/avif', ext: '.avif' };
+  }
+
+  throw new Error(`Unsupported or disguised image format (${extHint || 'unknown'}). Allowed: PNG, JPG, WebP, AVIF`);
+}
+
+/**
+ * Validates archive entry paths against Zip-Slip traversal and absolute escapes.
+ */
+function assertSafeArchiveEntry(targetDir, entryName) {
+  if (!entryName || typeof entryName !== 'string' || entryName.includes('\0')) {
+    throw new Error('Security Violation: Invalid archive entry name');
+  }
+  const normalized = entryName.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!normalized || normalized.startsWith('..') || normalized.includes('/../') || /^[a-zA-Z]:/.test(normalized)) {
+    throw new Error(`Security Violation: Zip-Slip path traversal blocked (${entryName})`);
+  }
+  const resolved = path.resolve(targetDir, normalized);
+  return assertPathInsideDir(targetDir, resolved);
+}
+
 class SecurityAuditLog {
   constructor(logPath) {
     this.logPath = logPath;
@@ -374,6 +434,8 @@ module.exports = {
   sanitizeHeaders,
   sanitizeFilename,
   assertPathInsideDir,
+  assertSafeArchiveEntry,
+  verifyImageMagicBytes,
   isDangerousExecutable,
   SecurityAuditLog,
 };

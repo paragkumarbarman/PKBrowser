@@ -15,12 +15,26 @@ const fsp = require('fs/promises');
 const crypto = require('crypto');
 const { pathToFileURL } = require('url');
 const { DownloadManager } = require('../downloader/DownloadManager');
+const { ExtensionManager } = require('../extensions/ExtensionManager');
+const {
+  MemoryCache,
+  DedupeInFlight,
+  BoundedTaskQueue,
+  fetchHttpsJson,
+  compareSemver,
+} = require('../perf/PerformanceKit');
 const {
   validateHttpUrl,
   isAllowedTabNavigation,
   isDangerousExecutable,
+  verifyImageMagicBytes,
+  assertPathInsideDir,
   SecurityAuditLog,
 } = require('../security/SecurityGuard');
+
+const pkg = require('../../package.json');
+const APP_VERSION = pkg.version || '2.0.0';
+const GITHUB_RELEASES_API = 'https://api.github.com/repos/paragkumarbarman/PKBrowser/releases/latest';
 
 const CHROME_HTML_PATH = path.join(__dirname, '../renderer/index.html');
 const CHROME_URL = pathToFileURL(CHROME_HTML_PATH).toString();
@@ -40,7 +54,20 @@ const DEFAULT_BOOKMARKS = [
   { title: 'Hetzner Speedtest', url: 'https://speed.hetzner.de/' },
 ];
 
-// Permissions that are always denied silently to prevent device/sandbox abuse
+const DEFAULT_THEME = {
+  preset: 'cyber-neon',
+  applyImagePalette: true,
+  depth3d: 100,
+  wallpaperDataUrl: '',
+  palette: {
+    primary: '#06b6d4',
+    secondary: '#3b82f6',
+    accent: '#22d3ee',
+    surface: '#11192c',
+    deep: '#080d1a',
+  },
+};
+
 const DENIED_PERMISSIONS = new Set([
   'openExternal',
   'usb',
@@ -58,19 +85,23 @@ const DENIED_PERMISSIONS = new Set([
   'local-fonts',
 ]);
 
-// Permissions that require explicit user confirmation
 const PROMPTED_PERMISSIONS = new Set(['media', 'geolocation', 'notifications', 'display-capture']);
 
 let mainWindow = null;
 let downloadManager = null;
+let extensionManager = null;
 let securityLog = null;
+
+const updateCache = new MemoryCache(5 * 60 * 1000, 10);
+const inFlightDedupe = new DedupeInFlight();
+const backgroundQueue = new BoundedTaskQueue(2);
 
 const tabs = new Map();
 const tabOrder = [];
 let activeTabId = null;
 
 let layoutState = {
-  topInset: 118,
+  topInset: 122,
   rightInset: 0,
 };
 
@@ -78,6 +109,41 @@ let bookmarks = [...DEFAULT_BOOKMARKS];
 let bookmarksFile = null;
 let searchEngine = 'google';
 let settingsFile = null;
+let themeState = { ...DEFAULT_THEME, palette: { ...DEFAULT_THEME.palette } };
+let themeFile = null;
+let wallpapersDir = null;
+
+function isHexColor(v) {
+  return typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v);
+}
+
+function sanitizeThemePayload(input) {
+  const safe = {
+    preset: typeof input?.preset === 'string' ? input.preset.slice(0, 32) : DEFAULT_THEME.preset,
+    applyImagePalette: input?.applyImagePalette !== false,
+    depth3d: Math.max(0, Math.min(150, Number(input?.depth3d) || 100)),
+    wallpaperDataUrl: '',
+    palette: { ...DEFAULT_THEME.palette },
+  };
+
+  if (input?.palette && typeof input.palette === 'object') {
+    for (const key of ['primary', 'secondary', 'accent', 'surface', 'deep']) {
+      if (isHexColor(input.palette[key])) {
+        safe.palette[key] = input.palette[key];
+      }
+    }
+  }
+
+  if (
+    typeof input?.wallpaperDataUrl === 'string' &&
+    /^data:image\/(png|jpeg|webp|avif);base64,[A-Za-z0-9+/=]+$/.test(input.wallpaperDataUrl) &&
+    input.wallpaperDataUrl.length < 22 * 1024 * 1024
+  ) {
+    safe.wallpaperDataUrl = input.wallpaperDataUrl;
+  }
+
+  return safe;
+}
 
 function isNewTabUrl(url) {
   return !url || url === NEWTAB_URL || url === 'pkbrowser://newtab';
@@ -91,19 +157,18 @@ function normalizeInputUrl(input) {
   if (/^https?:\/\//i.test(trimmed)) {
     return trimmed;
   }
-  // Never allow arbitrary file:// or javascript: from omnibox
   if (/^(file|javascript|data|vbscript|ms-msdt|search-ms):/i.test(trimmed)) {
     securityLog?.record('blocked_omnibox_scheme', { input: trimmed.slice(0, 120) });
     return NEWTAB_URL;
   }
-  // Domain, localhost, or IPv4 address
   if (
     !/\s/.test(trimmed) &&
     (/^localhost(:\d+)?(\/|$)/i.test(trimmed) ||
       /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(:\d+)?(\/|$)/.test(trimmed) ||
       /^\d{1,3}(\.\d{1,3}){3}(:\d+)?(\/|$)/.test(trimmed))
   ) {
-    const scheme = /^localhost(:\d+)?(\/|$)/i.test(trimmed) || /^\d{1,3}(\.\d{1,3}){3}/.test(trimmed) ? 'http' : 'https';
+    const scheme =
+      /^localhost(:\d+)?(\/|$)/i.test(trimmed) || /^\d{1,3}(\.\d{1,3}){3}/.test(trimmed) ? 'http' : 'https';
     return `${scheme}://${trimmed}`;
   }
   const base = SEARCH_ENGINES[searchEngine] || SEARCH_ENGINES.google;
@@ -130,6 +195,9 @@ async function loadUserState() {
   const userDataDir = app.getPath('userData');
   bookmarksFile = path.join(userDataDir, 'pkbrowser-bookmarks.json');
   settingsFile = path.join(userDataDir, 'pkbrowser-settings.json');
+  themeFile = path.join(userDataDir, 'pkbrowser-theme.json');
+  wallpapersDir = path.join(userDataDir, 'wallpapers');
+  await fsp.mkdir(wallpapersDir, { recursive: true });
 
   try {
     if (fs.existsSync(bookmarksFile)) {
@@ -154,6 +222,15 @@ async function loadUserState() {
   } catch {
     searchEngine = 'google';
   }
+
+  try {
+    if (fs.existsSync(themeFile)) {
+      const data = JSON.parse(await fsp.readFile(themeFile, 'utf8'));
+      themeState = sanitizeThemePayload(data);
+    }
+  } catch {
+    themeState = sanitizeThemePayload(DEFAULT_THEME);
+  }
 }
 
 async function saveBookmarks() {
@@ -166,11 +243,31 @@ async function saveSettings() {
   await fsp.writeFile(settingsFile, JSON.stringify({ searchEngine }, null, 2), 'utf8').catch(() => {});
 }
 
+async function saveTheme() {
+  if (!themeFile) return;
+  await fsp.writeFile(themeFile, JSON.stringify(themeState), 'utf8').catch(() => {});
+  syncThemeToNewTabViews();
+}
+
+function syncThemeToNewTabViews() {
+  const safeJson = JSON.stringify(themeState);
+  for (const tab of tabs.values()) {
+    try {
+      const wc = tab.view.webContents;
+      if (!wc.isDestroyed() && wc.getURL() === NEWTAB_URL) {
+        wc.executeJavaScript(`window.__applyPKTheme && window.__applyPKTheme(${safeJson});`).catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+  }
+}
+
 function getTabBounds() {
-  if (!mainWindow) return { x: 0, y: 118, width: 1200, height: 700 };
+  if (!mainWindow) return { x: 0, y: 122, width: 1200, height: 700 };
   const [contentWidth, contentHeight] = mainWindow.getContentSize();
-  const top = Math.max(0, Math.min(400, Number(layoutState.topInset) || 118));
-  const right = Math.max(0, Math.min(700, Number(layoutState.rightInset) || 0));
+  const top = Math.max(0, Math.min(420, Number(layoutState.topInset) || 122));
+  const right = Math.max(0, Math.min(720, Number(layoutState.rightInset) || 0));
   return {
     x: 0,
     y: top,
@@ -199,6 +296,7 @@ function getTabsState() {
         rawUrl: t.url,
         favicon: t.favicon || '',
         loading: Boolean(t.loading),
+        loadTimeMs: t.loadTimeMs || null,
         canGoBack: t.view.webContents.navigationHistory ? t.view.webContents.navigationHistory.canGoBack() : false,
         canGoForward: t.view.webContents.navigationHistory ? t.view.webContents.navigationHistory.canGoForward() : false,
       })),
@@ -382,6 +480,8 @@ function createTab(initialUrl = NEWTAB_URL) {
     url: targetUrl,
     favicon: '',
     loading: false,
+    loadStartTs: 0,
+    loadTimeMs: null,
   };
 
   tabs.set(id, tab);
@@ -389,7 +489,6 @@ function createTab(initialUrl = NEWTAB_URL) {
 
   const wc = view.webContents;
 
-  // Guard against arbitrary protocols and popup privilege inheritance (CVE-2026-70608 class)
   wc.setWindowOpenHandler(({ url }) => {
     if (isAllowedTabNavigation(url, null) && url !== 'about:blank') {
       createTab(url);
@@ -421,12 +520,24 @@ function createTab(initialUrl = NEWTAB_URL) {
 
   wc.on('did-start-loading', () => {
     tab.loading = true;
+    tab.loadStartTs = Date.now();
     broadcastTabsState();
   });
 
   wc.on('did-stop-loading', () => {
     tab.loading = false;
+    if (tab.loadStartTs > 0) {
+      tab.loadTimeMs = Date.now() - tab.loadStartTs;
+      tab.loadStartTs = 0;
+    }
     broadcastTabsState();
+  });
+
+  wc.on('did-finish-load', () => {
+    if (wc.getURL() === NEWTAB_URL) {
+      const safeJson = JSON.stringify(themeState);
+      wc.executeJavaScript(`window.__applyPKTheme && window.__applyPKTheme(${safeJson});`).catch(() => {});
+    }
   });
 
   wc.on('page-title-updated', (_e, title) => {
@@ -543,15 +654,14 @@ async function collectHeadersForUrl(url, refererUrl, userAgent) {
 function setupSessionSecurity() {
   const ses = session.defaultSession;
 
-  // Prevent local LAN IP leak via WebRTC ICE candidates
   if (typeof ses.setWebRTCIPHandlingPolicy === 'function') {
     ses.setWebRTCIPHandlingPolicy('default_public_interface_only');
   }
 
-  ses.setPermissionCheckHandler((_webContents, permission, requestingOrigin) => {
+  ses.setPermissionCheckHandler((_webContents, permission) => {
     if (permission === 'fullscreen') return true;
     if (DENIED_PERMISSIONS.has(permission)) return false;
-    return requestingOrigin === 'null' ? false : false;
+    return false;
   });
 
   ses.setPermissionRequestHandler(async (webContents, permission, callback) => {
@@ -625,6 +735,39 @@ function setupDownloadInterception() {
 }
 
 function registerIpcHandlers() {
+  // Custom 3D Window Controls
+  ipcMain.handle('window:minimize', (e) => {
+    assertTrustedChrome(e);
+    mainWindow?.minimize();
+  });
+
+  ipcMain.handle('window:maximize-toggle', (e) => {
+    assertTrustedChrome(e);
+    if (!mainWindow) return false;
+    if (mainWindow.isMaximized()) {
+      mainWindow.unmaximize();
+    } else {
+      mainWindow.maximize();
+    }
+    return mainWindow.isMaximized();
+  });
+
+  ipcMain.handle('window:close', (e) => {
+    assertTrustedChrome(e);
+    mainWindow?.close();
+  });
+
+  ipcMain.handle('window:is-maximized', (e) => {
+    assertTrustedChrome(e);
+    return Boolean(mainWindow?.isMaximized());
+  });
+
+  ipcMain.handle('app:get-version', (e) => {
+    assertTrustedChrome(e);
+    return APP_VERSION;
+  });
+
+  // Tabs
   ipcMain.handle('tabs:create', (e, url) => {
     assertTrustedChrome(e);
     return createTab(typeof url === 'string' ? url : NEWTAB_URL);
@@ -735,8 +878,12 @@ function registerIpcHandlers() {
   ipcMain.handle('layout:update', (e, layout) => {
     assertTrustedChrome(e);
     layoutState = {
-      topInset: typeof layout?.topInset === 'number' && Number.isFinite(layout.topInset) ? layout.topInset : layoutState.topInset,
-      rightInset: typeof layout?.rightInset === 'number' && Number.isFinite(layout.rightInset) ? layout.rightInset : layoutState.rightInset,
+      topInset:
+        typeof layout?.topInset === 'number' && Number.isFinite(layout.topInset) ? layout.topInset : layoutState.topInset,
+      rightInset:
+        typeof layout?.rightInset === 'number' && Number.isFinite(layout.rightInset)
+          ? layout.rightInset
+          : layoutState.rightInset,
     };
     layoutActiveTab();
   });
@@ -762,6 +909,7 @@ function registerIpcHandlers() {
     return bookmarks;
   });
 
+  // Downloads
   ipcMain.handle('downloads:get-state', (e) => {
     assertTrustedChrome(e);
     return downloadManager.getState();
@@ -821,7 +969,6 @@ function registerIpcHandlers() {
     return downloadManager.downloadDir;
   });
 
-  // Opaque download ID lookup prevents renderer from opening arbitrary local paths (CVE shell.openPath class)
   ipcMain.handle('downloads:open-file', async (e, id) => {
     assertTrustedChrome(e);
     const rec = downloadManager.getDownloadRecord(id);
@@ -835,7 +982,8 @@ function registerIpcHandlers() {
         cancelId: 0,
         title: 'Security Warning — Executable File',
         message: `"${rec.filename}" is an executable/script file.`,
-        detail: 'Running untrusted executables downloaded from the internet can harm your PC. Only proceed if you trust the source.',
+        detail:
+          'Running untrusted executables downloaded from the internet can harm your PC. Only proceed if you trust the source.',
       });
       if (choice.response !== 1) {
         securityLog?.record('cancelled_executable_open', { filename: rec.filename });
@@ -859,23 +1007,166 @@ function registerIpcHandlers() {
     if (!text) return '';
     return text.slice(0, 4096);
   });
+
+  // Chrome Extensions
+  ipcMain.handle('extensions:list', (e) => {
+    assertTrustedChrome(e);
+    return extensionManager.list();
+  });
+
+  ipcMain.handle('extensions:install-folder', async (e) => {
+    assertTrustedChrome(e);
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Unpacked Chrome Extension Folder (containing manifest.json)',
+      properties: ['openDirectory'],
+    });
+    if (res.canceled || !res.filePaths?.[0]) return extensionManager.list();
+    return backgroundQueue.enqueue(() => extensionManager.installFromFolder(res.filePaths[0]));
+  });
+
+  ipcMain.handle('extensions:install-archive', async (e) => {
+    assertTrustedChrome(e);
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Chrome Extension (.zip or .crx)',
+      filters: [{ name: 'Chrome Extension Package', extensions: ['zip', 'crx'] }],
+      properties: ['openFile'],
+    });
+    if (res.canceled || !res.filePaths?.[0]) return extensionManager.list();
+    return backgroundQueue.enqueue(() => extensionManager.installFromArchive(res.filePaths[0]));
+  });
+
+  ipcMain.handle('extensions:toggle', (e, id) => {
+    assertTrustedChrome(e);
+    if (typeof id !== 'string') return extensionManager.list();
+    return extensionManager.toggle(id);
+  });
+
+  ipcMain.handle('extensions:remove', (e, id) => {
+    assertTrustedChrome(e);
+    if (typeof id !== 'string') return extensionManager.list();
+    return extensionManager.remove(id);
+  });
+
+  // Theme & Gallery Wallpaper
+  ipcMain.handle('theme:get', (e) => {
+    assertTrustedChrome(e);
+    return themeState;
+  });
+
+  ipcMain.handle('theme:save', async (e, nextTheme) => {
+    assertTrustedChrome(e);
+    const sanitized = sanitizeThemePayload(nextTheme);
+    if (!sanitized.wallpaperDataUrl && nextTheme?.keepWallpaper !== false && themeState.wallpaperDataUrl) {
+      sanitized.wallpaperDataUrl = themeState.wallpaperDataUrl;
+    }
+    themeState = sanitized;
+    await saveTheme();
+    return themeState;
+  });
+
+  ipcMain.handle('theme:pick-wallpaper', async (e) => {
+    assertTrustedChrome(e);
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose Wallpaper Image from Gallery',
+      filters: [{ name: 'Safe Images (PNG, JPG, WebP, AVIF)', extensions: ['png', 'jpg', 'jpeg', 'webp', 'avif'] }],
+      properties: ['openFile'],
+    });
+    if (res.canceled || !res.filePaths?.[0]) return null;
+
+    return backgroundQueue.enqueue(async () => {
+      const srcPath = res.filePaths[0];
+      const buf = await fsp.readFile(srcPath);
+      const { mime, ext } = verifyImageMagicBytes(buf, path.extname(srcPath));
+      const destPath = assertPathInsideDir(wallpapersDir, path.join(wallpapersDir, `gallery-wallpaper${ext}`));
+      await fsp.writeFile(destPath, buf);
+      const dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+      themeState.wallpaperDataUrl = dataUrl;
+      await saveTheme();
+      return { dataUrl, sizeBytes: buf.length, mime };
+    });
+  });
+
+  ipcMain.handle('theme:clear-wallpaper', async (e) => {
+    assertTrustedChrome(e);
+    themeState.wallpaperDataUrl = '';
+    await saveTheme();
+    return themeState;
+  });
+
+  // In-App GitHub Release Update Checker (cached + deduped + 10s timeout)
+  ipcMain.handle('updater:check', async (e, force = false) => {
+    assertTrustedChrome(e);
+    if (force) updateCache.invalidate('latest');
+    const cached = updateCache.get('latest');
+    if (cached) return { ...cached, cached: true };
+
+    return inFlightDedupe.run('github-update-check', async () => {
+      try {
+        const release = await fetchHttpsJson(GITHUB_RELEASES_API, { timeoutMs: 10000 });
+        const latestTag = String(release.tag_name || APP_VERSION);
+        const hasUpdate = compareSemver(latestTag, APP_VERSION) > 0;
+        const assets = Array.isArray(release.assets)
+          ? release.assets.map((a) => ({
+              name: a.name,
+              size: a.size,
+              url: a.browser_download_url,
+            }))
+          : [];
+        const payload = {
+          ok: true,
+          currentVersion: APP_VERSION,
+          latestVersion: latestTag.replace(/^v/i, ''),
+          latestTag,
+          hasUpdate,
+          name: release.name || latestTag,
+          notes: String(release.body || '').slice(0, 1200),
+          htmlUrl: release.html_url || 'https://github.com/paragkumarbarman/PKBrowser/releases',
+          assets,
+          checkedAt: Date.now(),
+        };
+        updateCache.set('latest', payload);
+        return payload;
+      } catch (err) {
+        return {
+          ok: false,
+          currentVersion: APP_VERSION,
+          error: err.message || 'Could not reach GitHub updates API',
+          checkedAt: Date.now(),
+        };
+      }
+    });
+  });
+
+  // Real-User Performance Telemetry
+  ipcMain.handle('perf:get-metrics', (e) => {
+    assertTrustedChrome(e);
+    const activeTab = tabs.get(activeTabId);
+    const dlState = downloadManager.getState();
+    const mem = process.memoryUsage();
+    return {
+      appVersion: APP_VERSION,
+      rssMb: Math.round(mem.rss / (1024 * 1024)),
+      heapUsedMb: Math.round(mem.heapUsed / (1024 * 1024)),
+      tabCount: tabs.size,
+      activeTabLoadMs: activeTab?.loadTimeMs || null,
+      activeDownloads: dlState.activeCount,
+      totalSpeedBps: dlState.totalSpeedBps,
+      extensionsEnabled: extensionManager.list().filter((x) => x.enabled).length,
+    };
+  });
 }
 
 async function createMainWindow() {
   mainWindow = new BrowserWindow({
-    width: 1380,
-    height: 880,
-    minWidth: 900,
-    minHeight: 600,
+    width: 1400,
+    height: 900,
+    minWidth: 920,
+    minHeight: 620,
+    frame: false,
     show: true,
     title: 'PKBrowser',
-    backgroundColor: '#0b0f19',
-    titleBarStyle: 'hidden',
-    titleBarOverlay: {
-      color: '#0b0f19',
-      symbolColor: '#cbd5e1',
-      height: 40,
-    },
+    icon: path.join(__dirname, '../../build/icon.png'),
+    backgroundColor: '#080d1a',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -891,7 +1182,6 @@ async function createMainWindow() {
     },
   });
 
-  // Lock main chrome window against navigating away or opening popups
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (url !== CHROME_URL) {
@@ -910,6 +1200,16 @@ async function createMainWindow() {
     layoutActiveTab();
   });
 
+  mainWindow.on('maximize', () => {
+    mainWindow?.webContents.send('window:state', { maximized: true });
+    layoutActiveTab();
+  });
+
+  mainWindow.on('unmaximize', () => {
+    mainWindow?.webContents.send('window:state', { maximized: false });
+    layoutActiveTab();
+  });
+
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -921,7 +1221,11 @@ async function createMainWindow() {
 
   if (process.argv.includes('--smoke-test')) {
     setTimeout(() => {
-      console.log('PKBROWSER_SMOKE_OK', { tabs: tabOrder.length, activeTabId });
+      console.log('PKBROWSER_SMOKE_OK', {
+        version: APP_VERSION,
+        tabs: tabOrder.length,
+        activeTabId,
+      });
       app.quit();
     }, 1500);
   }
@@ -956,6 +1260,13 @@ app.whenReady().then(async () => {
   });
   await downloadManager.init();
   await loadUserState();
+
+  extensionManager = new ExtensionManager({
+    session: session.defaultSession,
+    dataDir: userDataDir,
+    securityLog,
+  });
+  await extensionManager.init();
 
   downloadManager.on('state-changed', (state) => {
     if (mainWindow && !mainWindow.isDestroyed()) {

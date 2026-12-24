@@ -11,8 +11,11 @@ const {
   sanitizeHeaders,
   sanitizeFilename,
   assertPathInsideDir,
+  assertSafeArchiveEntry,
+  verifyImageMagicBytes,
   isDangerousExecutable,
 } = require('../src/security/SecurityGuard');
+const { compareSemver, MemoryCache, DedupeInFlight } = require('../src/perf/PerformanceKit');
 
 async function runSecurityTests() {
   // 1. Protocol & URL credential spoofing checks
@@ -91,6 +94,41 @@ async function runSecurityTests() {
     assert.strictEqual(isDangerousExecutable('script.ps1'), true);
     assert.strictEqual(isDangerousExecutable('ubuntu.iso'), false);
     console.log('PASS Sec-6: Directory containment & executable warning checks passed');
+
+    // 7. Magic-byte gallery image validation (blocks disguised HTML/EXE payloads)
+    const validPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+    assert.strictEqual(verifyImageMagicBytes(validPng).mime, 'image/png');
+    const validWebp = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP')]);
+    assert.strictEqual(verifyImageMagicBytes(validWebp).mime, 'image/webp');
+    assert.throws(() => verifyImageMagicBytes(Buffer.from('<script>alert(1)</script>')));
+    assert.throws(() => verifyImageMagicBytes(Buffer.from('MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00')));
+    console.log('PASS Sec-7: Gallery image magic-byte verification blocked disguised scripts/EXE');
+
+    // 8. Zip-Slip extension archive traversal guard
+    assert.throws(() => assertSafeArchiveEntry(tmpDir, '../../evil.js'));
+    assert.throws(() => assertSafeArchiveEntry(tmpDir, 'C:\\Windows\\System32\\evil.dll'));
+    assert.strictEqual(
+      assertSafeArchiveEntry(tmpDir, 'scripts/content.js'),
+      path.resolve(tmpDir, 'scripts/content.js')
+    );
+    console.log('PASS Sec-8: Extension archive Zip-Slip traversal blocked');
+
+    // 9. PerfKit: SemVer, MemoryCache & In-flight Dedupe
+    assert.strictEqual(compareSemver('v2.1.0', '2.0.0'), 1);
+    assert.strictEqual(compareSemver('v2.0.0', '2.0.0'), 0);
+    const cache = new MemoryCache(1000, 5);
+    cache.set('k', 42);
+    assert.strictEqual(cache.get('k'), 42);
+    const dedupe = new DedupeInFlight();
+    let calls = 0;
+    const [r1, r2] = await Promise.all([
+      dedupe.run('same', async () => ++calls),
+      dedupe.run('same', async () => ++calls),
+    ]);
+    assert.strictEqual(calls, 1);
+    assert.strictEqual(r1, 1);
+    assert.strictEqual(r2, 1);
+    console.log('PASS Sec-9: SemVer, MemoryCache, and In-flight Dedupe verified');
   } finally {
     await fsp.rm(tmpDir, { recursive: true, force: true });
   }

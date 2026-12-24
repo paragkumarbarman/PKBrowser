@@ -5,6 +5,13 @@ node_modules.zip
 dist/
 out/
 build/
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+*.apk
+*.exe
+*.blockmap
 
 # Persistent AI chat memory (explicitly excluded from GitHub)
 memory.md

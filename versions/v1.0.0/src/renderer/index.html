@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: http: data:; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self';" />
+  <title>PKBrowser</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="browser-chrome">
+    <!-- Tab Strip -->
+    <div id="tab-strip">
+      <div class="brand-badge" title="PKBrowser - Secure Browser + 6x Multi-Connection Engine">
+        <span class="brand-bolt">&#9889;</span>
+        <span class="brand-name">PKBrowser</span>
+      </div>
+      <div id="tabs-container"></div>
+      <button id="btn-new-tab" class="icon-btn no-drag" title="New Tab (Ctrl+T)">+</button>
+      <div class="window-controls-spacer"></div>
+    </div>
+
+    <!-- Navigation Bar -->
+    <div id="nav-bar">
+      <div class="nav-actions">
+        <button id="btn-back" class="nav-btn" title="Back" disabled>&#8592;</button>
+        <button id="btn-forward" class="nav-btn" title="Forward" disabled>&#8594;</button>
+        <button id="btn-reload" class="nav-btn" title="Reload (Ctrl+R)">&#8635;</button>
+        <button id="btn-home" class="nav-btn" title="Home">&#8962;</button>
+      </div>
+
+      <form id="omnibox-form" class="omnibox-wrap">
+        <span id="security-icon" class="security-icon">&#127760;</span>
+        <select id="select-search-engine" class="search-engine-select" title="Search Engine">
+          <option value="google">Google</option>
+          <option value="duckduckgo">DuckDuckGo</option>
+          <option value="bing">Bing</option>
+        </select>
+        <input
+          id="url-input"
+          type="text"
+          spellcheck="false"
+          autocomplete="off"
+          placeholder="Search anything or enter website URL..."
+        />
+        <button type="button" id="btn-bookmark" class="omnibox-action" title="Bookmark this page">&#9734;</button>
+      </form>
+
+      <div class="right-actions">
+        <button id="btn-downloads" class="turbo-btn" title="Turbo Download Manager & Paste Link (Ctrl+J)">
+          <span class="turbo-bolt">&#9889;</span>
+          <span id="turbo-btn-label">Turbo 6x</span>
+          <span id="turbo-badge" class="turbo-badge hidden">0</span>
+        </button>
+        <button id="btn-find" class="nav-btn" title="Find in Page (Ctrl+F)">&#128269;</button>
+        <button id="btn-bookmarks-toggle" class="nav-btn" title="Toggle Bookmarks Bar">&#9776;</button>
+        <button id="btn-devtools" class="nav-btn" title="Developer Tools (F12)">&lt;/&gt;</button>
+      </div>
+    </div>
+
+    <!-- Find in Page Bar -->
+    <div id="find-bar" class="hidden">
+      <input id="find-input" type="text" placeholder="Find on page..." autocomplete="off" />
+      <button id="btn-find-prev" class="ghost-btn" title="Previous match">&#9650;</button>
+      <button id="btn-find-next" class="ghost-btn" title="Next match">&#9660;</button>
+      <button id="btn-find-close" class="icon-btn" title="Close Find">&times;</button>
+    </div>
+
+    <!-- Bookmarks Bar -->
+    <div id="bookmarks-bar"></div>
+  </div>
+
+  <!-- Right-side Turbo Download Manager Drawer -->
+  <aside id="downloads-drawer" class="hidden">
+    <div class="drawer-header">
+      <div class="drawer-title-group">
+        <span class="drawer-title">&#9889; PK Turbo Downloads</span>
+        <span class="drawer-subtitle">Auto-intercepts downloads &bull; Paste any direct link</span>
+      </div>
+      <button id="btn-close-drawer" class="icon-btn" title="Close Panel">&times;</button>
+    </div>
+
+    <div class="drawer-controls">
+      <form id="direct-download-form" class="direct-url-form">
+        <input
+          id="direct-url-input"
+          type="url"
+          placeholder="Paste file link here for 6x download..."
+          required
+        />
+        <button type="button" id="btn-paste-url" class="ghost-btn paste-btn" title="Paste link from clipboard">Paste</button>
+        <button type="submit" class="primary-btn">6x Go</button>
+      </form>
+      <div id="direct-url-error" class="inline-error hidden"></div>
+
+      <div class="settings-row">
+        <label class="setting-item">
+          <span>Connections:</span>
+          <select id="select-connections">
+            <option value="1">1x (Normal)</option>
+            <option value="4">4x Parallel</option>
+            <option value="6" selected>6x Turbo (Default)</option>
+            <option value="8">8x Ultra</option>
+            <option value="12">12x Extreme</option>
+            <option value="16">16x Max</option>
+          </select>
+        </label>
+        <button id="btn-clear-done" class="ghost-btn" title="Remove completed/failed items from list">Clear Done</button>
+      </div>
+
+      <div class="folder-row">
+        <span class="folder-label" title="Save folder">Save to: <strong id="save-folder-text">Downloads/PKBrowser</strong></span>
+        <button id="btn-choose-folder" class="ghost-btn">Change</button>
+      </div>
+    </div>
+
+    <div id="downloads-list" class="downloads-list"></div>
+  </aside>
+
+  <script src="app.js"></script>
+</body>
+</html>
