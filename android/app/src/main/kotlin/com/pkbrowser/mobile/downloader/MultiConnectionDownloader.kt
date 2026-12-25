@@ -335,9 +335,9 @@ class MultiConnectionDownloader(private val downloadDir: File) {
                         connectTimeout = 15000
                         readTimeout = 20000
                         instanceFollowRedirects = false
-                        setRequestProperty("User-Agent", "PKBrowser-Android/2.0")
+                        setRequestProperty("User-Agent", "PKBrowser-Android/2.1")
                         if (supportsRanges && seg.end >= 0) {
-                            setRequestProperty("Range", "bytes=$startPos-${seg.end}")
+                            setRequestProperty("Range", SecurityGuard.sanitizeHeaderValue("bytes=$startPos-${seg.end}"))
                         }
                     }
 
@@ -419,8 +419,12 @@ class MultiConnectionDownloader(private val downloadDir: File) {
                     connectTimeout = 10000
                     readTimeout = 10000
                     instanceFollowRedirects = false
-                    setRequestProperty("User-Agent", "PKBrowser-Android/2.0")
-                    headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                    setRequestProperty("User-Agent", "PKBrowser-Android/2.1")
+                    headers.forEach { (k, v) ->
+                        val cleanK = SecurityGuard.sanitizeHeaderValue(k)
+                        val cleanV = SecurityGuard.sanitizeHeaderValue(v)
+                        if (cleanK.isNotEmpty() && cleanV.isNotEmpty()) setRequestProperty(cleanK, cleanV)
+                    }
                 }
                 val code = conn.responseCode
                 if (code in listOf(301, 302, 303, 307, 308)) {

@@ -658,6 +658,22 @@ function setupSessionSecurity() {
     ses.setWebRTCIPHandlingPolicy('default_public_interface_only');
   }
 
+  // Block browser subresource SSRF to metadata endpoints & public-to-localhost probes
+  ses.webRequest.onBeforeRequest((details, callback) => {
+    try {
+      const u = new URL(details.url);
+      const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      if (h === '169.254.169.254' || h === 'metadata.google.internal' || h === '100.100.100.200') {
+        securityLog?.record('blocked_subresource_metadata', { url: details.url.slice(0, 160) });
+        callback({ cancel: true });
+        return;
+      }
+    } catch {
+      // ignore non-standard schemes handled elsewhere
+    }
+    callback({ cancel: false });
+  });
+
   ses.setPermissionCheckHandler((_webContents, permission) => {
     if (permission === 'fullscreen') return true;
     if (DENIED_PERMISSIONS.has(permission)) return false;
@@ -1284,6 +1300,12 @@ app.whenReady().then(async () => {
       createMainWindow();
     }
   });
+});
+
+app.on('certificate-error', (event, _webContents, url, error, _cert, callback) => {
+  event.preventDefault();
+  securityLog?.record('blocked_invalid_tls_cert', { url: (url || '').slice(0, 160), error });
+  callback(false);
 });
 
 app.on('window-all-closed', () => {

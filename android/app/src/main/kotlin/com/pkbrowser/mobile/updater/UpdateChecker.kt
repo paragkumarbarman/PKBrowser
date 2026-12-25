@@ -23,7 +23,7 @@ data class UpdateCheckResult(
 )
 
 object UpdateChecker {
-    const val CURRENT_VERSION = "2.0.0"
+    const val CURRENT_VERSION = "2.1.0"
     private const val API_URL = "https://api.github.com/repos/paragkumarbarman/PKBrowser/releases/latest"
     private const val CACHE_TTL_MS = 5 * 60 * 1000L
 

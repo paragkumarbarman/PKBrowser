@@ -15,6 +15,27 @@ object SecurityGuard {
         "100.100.100.200"
     )
 
+    private val TRACKER_DOMAINS = setOf(
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "google-analytics.com",
+        "googletagmanager.com",
+        "adservice.google.com",
+        "ads.yahoo.com",
+        "adnxs.com",
+        "criteo.com",
+        "taboola.com",
+        "outbrain.com",
+        "scorecardresearch.com",
+        "quantserve.com",
+        "coinhive.com",
+        "coin-hive.com",
+        "mixpanel.com",
+        "hotjar.com",
+        "connect.facebook.net"
+    )
+
     private val BIDI_REGEX = Regex("[\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]")
 
     fun validateHttpUrl(rawUrl: String): URL {
@@ -36,10 +57,39 @@ object SecurityGuard {
         return try {
             val u = URL(rawUrl.trim())
             val p = u.protocol.lowercase()
-            p == "http" || p == "https"
+            if (p != "http" && p != "https") return false
+            if (!u.userInfo.isNullOrEmpty()) return false
+            val host = u.host.lowercase().trim('[', ']')
+            host.isNotEmpty() && !BLOCKED_HOSTS.contains(host)
         } catch (_: Exception) {
             false
         }
+    }
+
+    fun isBlockedTrackerOrSubresourceSSRF(rawUrl: String, pageOriginHost: String?): Boolean {
+        return try {
+            val u = URL(rawUrl)
+            val host = u.host.lowercase().trim('[', ']')
+            if (BLOCKED_HOSTS.contains(host)) return true
+
+            // Block public pages from probing local LAN/loopback subresources (Browser LAN SSRF)
+            if (!pageOriginHost.isNullOrBlank() && pageOriginHost != "localhost" && !pageOriginHost.startsWith("127.")) {
+                if (host == "localhost" || host.startsWith("127.") || host.startsWith("192.168.") ||
+                    host.startsWith("10.") || host == "::1" || host == "0.0.0.0"
+                ) {
+                    return true
+                }
+            }
+
+            TRACKER_DOMAINS.any { tracker -> host == tracker || host.endsWith(".$tracker") }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun sanitizeHeaderValue(value: String?): String {
+        if (value.isNullOrBlank()) return ""
+        return value.replace("\r", "").replace("\n", "").replace("\u0000", "").trim().take(4096)
     }
 
     fun isPrivateOrReservedAddress(addr: InetAddress): Boolean {
@@ -55,8 +105,7 @@ object SecurityGuard {
             val b = addr.address
             val b0 = b[0].toInt() and 0xFF
             val b1 = b[1].toInt() and 0xFF
-            // 100.64.0.0/10 CGNAT, 172.16.0.0/12, 192.168.0.0/16, 10.0.0.0/8, 127.0.0.0/8, 0.0.0.0/8
-            if (b0 == 0 || b0 == 10 || b0 == 127) return true
+            if (b0 == 0 || b0 == 0x0A || b0 == 127) return true
             if (b0 == 100 && b1 in 64..127) return true
             if (b0 == 169 && b1 == 254) return true
             if (b0 == 172 && b1 in 16..31) return true
@@ -64,7 +113,7 @@ object SecurityGuard {
             if (b0 >= 224) return true
         } else if (addr is Inet6Address) {
             val b0 = addr.address[0].toInt() and 0xFF
-            if ((b0 and 0xFE) == 0xFC) return true // fc00::/7 unique local
+            if ((b0 and 0xFE) == 0xFC) return true
         }
         return false
     }

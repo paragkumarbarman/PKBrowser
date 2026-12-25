@@ -35,4 +35,13 @@ class SecurityGuardTest {
         assertTrue(SecurityGuard.compareSemver("2.1.0", "2.0.0") > 0)
         assertEquals(0, SecurityGuard.compareSemver("v2.0.0", "2.0.0"))
     }
+
+    @Test
+    fun trackerAndSubresourceSsrf_blockedProperly() {
+        assertTrue(SecurityGuard.isBlockedTrackerOrSubresourceSSRF("http://169.254.169.254/latest/meta-data/", "example.com"))
+        assertTrue(SecurityGuard.isBlockedTrackerOrSubresourceSSRF("http://127.0.0.1:8080/admin", "evil.example"))
+        assertTrue(SecurityGuard.isBlockedTrackerOrSubresourceSSRF("https://www.google-analytics.com/analytics.js", "example.com"))
+        assertFalse(SecurityGuard.isBlockedTrackerOrSubresourceSSRF("https://github.com/paragkumarbarman", "github.com"))
+        assertEquals("abc", SecurityGuard.sanitizeHeaderValue("a\r\nb\nc"))
+    }
 }

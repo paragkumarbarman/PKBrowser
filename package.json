@@ -1,7 +1,7 @@
 {
   "name": "pkbrowser",
   "productName": "PKBrowser",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "PKBrowser - Security-hardened 3D desktop web browser with 6x multi-connection download accelerator, Chrome extensions & gallery theme palette engine",
   "main": "src/main/main.js",
   "scripts": {

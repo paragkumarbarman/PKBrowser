@@ -1,16 +1,23 @@
 package com.pkbrowser.mobile
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -18,6 +25,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -34,15 +42,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -56,6 +66,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,6 +75,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,8 +84,11 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -89,18 +105,23 @@ import com.pkbrowser.mobile.theme.ThemeEngine
 import com.pkbrowser.mobile.updater.UpdateCheckResult
 import com.pkbrowser.mobile.updater.UpdateChecker
 import kotlinx.coroutines.launch
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.net.URL
 import java.net.URLEncoder
 import java.util.UUID
 
 data class BrowserTab(
     val id: String = UUID.randomUUID().toString(),
-    val title: String = "New Tab",
+    val title: String = "Google",
     val url: String = "https://www.google.com",
+    val isIncognito: Boolean = false,
     val webView: WebView? = null
 )
 
-enum class DrawerSection { NONE, DOWNLOADS, THEME, UPDATES }
+data class BookmarkEntry(val title: String, val url: String)
+
+enum class DrawerSection { NONE, TABS, DOWNLOADS, BOOKMARKS, THEME, UPDATES }
 
 class MainActivity : ComponentActivity() {
     private lateinit var downloader: MultiConnectionDownloader
@@ -122,7 +143,7 @@ private fun normalizeInputUrl(raw: String, engine: String): String {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return "https://www.google.com"
     if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) return trimmed
-    if (Regex("^(file|javascript|data|vbscript|intent|content):", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)) {
+    if (Regex("^(file|javascript|data|vbscript|intent|content|tel):", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)) {
         return "https://www.google.com"
     }
     if (!trimmed.contains(' ') && Regex("^[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}(:\\d+)?(/.*)?$").matches(trimmed)) {
@@ -144,6 +165,7 @@ fun Button3D(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val haptic = LocalHapticFeedback.current
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -151,8 +173,11 @@ fun Button3D(
             .clip(RoundedCornerShape(12.dp))
             .background(Brush.linearGradient(listOf(primary, secondary)))
             .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 11.dp, vertical = 8.dp)
     ) {
         Text(text = text, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
@@ -190,22 +215,47 @@ fun SkeletonLoaderBox(surface: Color, accent: Color) {
 @Composable
 fun PKBrowserMobileApp(downloader: MultiConnectionDownloader) {
     val context = LocalContext.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
+
+    // Tapjacking protection (2026 security standard)
+    DisposableEffect(view) {
+        view.filterTouchesWhenObscured = true
+        onDispose {}
+    }
 
     var theme by remember { mutableStateOf(ThemeEngine.PRESETS.first()) }
     var wallpaperBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var extractedSwatches by remember { mutableStateOf<List<Color>>(emptyList()) }
-    var applyImagePalette by remember { mutableStateOf(true) }
+    var applyImagePalette by rememberSaveable { mutableStateOf(true) }
 
-    var searchEngine by remember { mutableStateOf("Google") }
+    var searchEngine by rememberSaveable { mutableStateOf("Google") }
+    var bottomBarEnabled by rememberSaveable { mutableStateOf(true) } // Thumb-zone UX!
+    var shieldEnabled by rememberSaveable { mutableStateOf(true) } // Ad/Tracker & LAN SSRF Shield
+    var desktopSite by rememberSaveable { mutableStateOf(false) }
+
     val tabs = remember { mutableStateListOf(BrowserTab(title = "Google", url = "https://www.google.com")) }
-    var activeTabIndex by remember { mutableIntStateOf(0) }
-    var urlText by remember { mutableStateOf(tabs[0].url) }
+    var activeTabIndex by rememberSaveable { mutableIntStateOf(0) }
+    var urlText by rememberSaveable { mutableStateOf(tabs[0].url) }
     var isPageLoading by remember { mutableStateOf(true) }
     var pageProgress by remember { mutableIntStateOf(0) }
+    var blockedCount by remember { mutableIntStateOf(0) }
+
+    var showFindBar by rememberSaveable { mutableStateOf(false) }
+    var findQuery by rememberSaveable { mutableStateOf("") }
+
+    val bookmarks = remember {
+        mutableStateListOf(
+            BookmarkEntry("Google", "https://www.google.com"),
+            BookmarkEntry("YouTube", "https://www.youtube.com"),
+            BookmarkEntry("GitHub", "https://github.com"),
+            BookmarkEntry("Hetzner Test", "https://speed.hetzner.de/")
+        )
+    }
+    val history = remember { mutableStateListOf<BookmarkEntry>() }
 
     var activeSection by remember { mutableStateOf(DrawerSection.NONE) }
-    var directUrlInput by remember { mutableStateOf("") }
+    var directUrlInput by rememberSaveable { mutableStateOf("") }
     var urlError by remember { mutableStateOf<String?>(null) }
     var updateResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
@@ -213,8 +263,20 @@ fun PKBrowserMobileApp(downloader: MultiConnectionDownloader) {
     val downloads by downloader.downloads.collectAsState()
     val defaultConns by downloader.defaultConnections.collectAsState()
     val activeTab = tabs.getOrNull(activeTabIndex)
+    val isIncognito = activeTab?.isIncognito == true
 
-    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+    // FLAG_SECURE when Incognito tab is visible (prevents screenshots / Recents screen capture)
+    LaunchedEffect(isIncognito) {
+        val act = context as? Activity ?: return@LaunchedEffect
+        if (isIncognito) {
+            act.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            act.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    // Zero-permission Photo Picker (recommended by android-permissions-security)
+    val photoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri != null) {
             val bmp = ThemeEngine.decodeSampledBitmap(context, uri)
             if (bmp != null) {
@@ -228,15 +290,155 @@ fun PKBrowserMobileApp(downloader: MultiConnectionDownloader) {
         }
     }
 
-    BackHandler(enabled = activeSection != DrawerSection.NONE || (activeTab?.webView?.canGoBack() == true)) {
-        if (activeSection != DrawerSection.NONE) {
-            activeSection = DrawerSection.NONE
-        } else {
-            activeTab?.webView?.goBack()
+    BackHandler(enabled = activeSection != DrawerSection.NONE || showFindBar || (activeTab?.webView?.canGoBack() == true)) {
+        when {
+            activeSection != DrawerSection.NONE -> activeSection = DrawerSection.NONE
+            showFindBar -> {
+                showFindBar = false
+                activeTab?.webView?.clearMatches()
+            }
+            else -> activeTab?.webView?.goBack()
         }
     }
 
-    Surface(modifier = Modifier.fillMaxSize(), color = theme.deep) {
+    val effectivePrimary = if (isIncognito) Color(0xFF7C3AED) else theme.primary
+    val effectiveSecondary = if (isIncognito) Color(0xFF4C1D95) else theme.secondary
+    val effectiveAccent = if (isIncognito) Color(0xFFC4B5FD) else theme.accent
+    val effectiveDeep = if (isIncognito) Color(0xFF090614) else theme.deep
+    val effectiveSurface = if (isIncognito) Color(0xFF17102E) else theme.surface
+
+    val omniboxBar: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(effectiveSurface.copy(alpha = 0.94f))
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (showFindBar) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = findQuery,
+                        onValueChange = { q ->
+                            findQuery = q
+                            activeTab?.webView?.findAllAsync(q)
+                        },
+                        singleLine = true,
+                        placeholder = { Text("Find on page...", fontSize = 12.sp, color = Color(0xFF94A3B8)) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = effectiveAccent,
+                            unfocusedBorderColor = Color.White.copy(alpha = 0.2f)
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button3D("▲", effectiveSurface, effectivePrimary, { activeTab?.webView?.findNext(false) })
+                    Button3D("▼", effectiveSurface, effectivePrimary, { activeTab?.webView?.findNext(true) })
+                    Button3D("✕", Color(0xFF7F1D1D), Color(0xFFB91C1C), {
+                        showFindBar = false
+                        activeTab?.webView?.clearMatches()
+                    })
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Button3D(
+                    text = if (isIncognito) "🕵" else searchEngine.take(1),
+                    primary = effectiveSurface,
+                    secondary = effectivePrimary,
+                    onClick = {
+                        searchEngine = when (searchEngine) {
+                            "Google" -> "DuckDuckGo"
+                            "DuckDuckGo" -> "Bing"
+                            else -> "Google"
+                        }
+                    }
+                )
+
+                OutlinedTextField(
+                    value = urlText,
+                    onValueChange = { urlText = it },
+                    singleLine = true,
+                    placeholder = { Text("Search $searchEngine or enter URL", fontSize = 12.sp, color = Color(0xFF94A3B8)) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(
+                        onGo = {
+                            val target = normalizeInputUrl(urlText, searchEngine)
+                            urlText = target
+                            activeTab?.webView?.loadUrl(target)
+                            activeSection = DrawerSection.NONE
+                        }
+                    ),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = effectiveAccent,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.18f),
+                        focusedContainerColor = effectiveDeep.copy(alpha = 0.85f),
+                        unfocusedContainerColor = effectiveDeep.copy(alpha = 0.85f)
+                    ),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.weight(1f)
+                )
+
+                Button3D("⚡${defaultConns}x", effectivePrimary, effectiveSecondary, {
+                    activeSection = if (activeSection == DrawerSection.DOWNLOADS) DrawerSection.NONE else DrawerSection.DOWNLOADS
+                })
+
+                Button3D("${tabs.size}", effectiveSurface, effectiveSecondary, {
+                    activeSection = if (activeSection == DrawerSection.TABS) DrawerSection.NONE else DrawerSection.TABS
+                })
+            }
+
+            // Thumb-zone quick action strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Button3D("◀", effectiveSurface, effectiveDeep, { activeTab?.webView?.goBack() })
+                Button3D("▶", effectiveSurface, effectiveDeep, { activeTab?.webView?.goForward() })
+                Button3D("↻", effectiveSurface, effectiveDeep, { activeTab?.webView?.reload() })
+                Button3D("★", effectiveSurface, effectivePrimary, {
+                    val cur = activeTab?.url ?: ""
+                    if (cur.startsWith("http") && bookmarks.none { it.url == cur }) {
+                        bookmarks.add(0, BookmarkEntry(activeTab?.title ?: cur, cur))
+                    }
+                    activeSection = if (activeSection == DrawerSection.BOOKMARKS) DrawerSection.NONE else DrawerSection.BOOKMARKS
+                })
+                Button3D(if (shieldEnabled) "🛡 $blockedCount" else "🛡 Off", effectiveSurface, Color(0xFF059669), {
+                    shieldEnabled = !shieldEnabled
+                })
+                Button3D("🎨 Theme", Color(0xFFEC4899), Color(0xFFF59E0B), {
+                    activeSection = if (activeSection == DrawerSection.THEME) DrawerSection.NONE else DrawerSection.THEME
+                })
+                Button3D("🔍 Find", effectiveSurface, effectivePrimary, { showFindBar = !showFindBar })
+                Button3D(if (desktopSite) "🖥 Desktop" else "📱 Mobile", effectiveSurface, effectiveSecondary, {
+                    desktopSite = !desktopSite
+                    activeTab?.webView?.let { wv ->
+                        wv.settings.userAgentString = if (desktopSite) {
+                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
+                        } else null
+                        wv.reload()
+                    }
+                })
+                Button3D(if (bottomBarEnabled) "⬆ Top Bar" else "⬇ Bottom Bar", effectiveSurface, effectivePrimary, {
+                    bottomBarEnabled = !bottomBarEnabled
+                })
+                Button3D("Update", Color(0xFF10B981), Color(0xFF059669), {
+                    activeSection = if (activeSection == DrawerSection.UPDATES) DrawerSection.NONE else DrawerSection.UPDATES
+                })
+            }
+        }
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = effectiveDeep) {
         Box(modifier = Modifier.fillMaxSize()) {
             wallpaperBitmap?.let { bmp ->
                 Image(
@@ -252,169 +454,63 @@ fun PKBrowserMobileApp(downloader: MultiConnectionDownloader) {
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
+                    .navigationBarsPadding()
             ) {
-                // 3D Colorful Top Header & Tab Bar
+                // Compact 3D Status Header
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Brush.horizontalGradient(listOf(theme.deep, theme.surface)))
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .background(Brush.horizontalGradient(listOf(effectiveDeep, effectiveSurface)))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Button3D(
-                        text = "⚡ PKBrowser",
-                        primary = theme.primary,
-                        secondary = theme.secondary,
-                        onClick = { activeSection = DrawerSection.NONE }
+                    Text(
+                        text = if (isIncognito) "🕵 PKBrowser Private" else "⚡ PKBrowser v2.1",
+                        color = effectiveAccent,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold
                     )
-
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        tabs.forEachIndexed { idx, tab ->
-                            val isActive = idx == activeTabIndex
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isActive) theme.primary.copy(alpha = 0.35f) else theme.surface)
-                                    .border(
-                                        1.dp,
-                                        if (isActive) theme.accent else Color.White.copy(alpha = 0.12f),
-                                        RoundedCornerShape(10.dp)
-                                    )
-                                    .clickable {
-                                        activeTabIndex = idx
-                                        urlText = tab.url
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = tab.title.take(14),
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-
-                    Button3D(
-                        text = "+",
-                        primary = theme.secondary,
-                        secondary = theme.primary,
-                        onClick = {
-                            tabs.add(BrowserTab(title = "Google", url = "https://www.google.com"))
-                            activeTabIndex = tabs.lastIndex
-                            urlText = tabs[activeTabIndex].url
-                        }
+                    Text(
+                        text = activeTab?.title?.take(28) ?: "Browser",
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                // 3D Omnibox & Action Bar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(theme.surface.copy(alpha = 0.9f))
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Button3D(
-                        text = searchEngine.take(1),
-                        primary = theme.surface,
-                        secondary = theme.primary,
-                        onClick = {
-                            searchEngine = when (searchEngine) {
-                                "Google" -> "DuckDuckGo"
-                                "DuckDuckGo" -> "Bing"
-                                else -> "Google"
-                            }
-                        }
-                    )
-
-                    OutlinedTextField(
-                        value = urlText,
-                        onValueChange = { urlText = it },
-                        singleLine = true,
-                        placeholder = { Text("Search $searchEngine or enter URL", fontSize = 12.sp, color = Color(0xFF94A3B8)) },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(
-                            onGo = {
-                                val target = normalizeInputUrl(urlText, searchEngine)
-                                urlText = target
-                                activeTab?.webView?.loadUrl(target)
-                                activeSection = DrawerSection.NONE
-                            }
-                        ),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedBorderColor = theme.accent,
-                            unfocusedBorderColor = Color.White.copy(alpha = 0.18f),
-                            focusedContainerColor = theme.deep.copy(alpha = 0.85f),
-                            unfocusedContainerColor = theme.deep.copy(alpha = 0.85f)
-                        ),
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    Button3D(
-                        text = "⚡${defaultConns}x",
-                        primary = theme.primary,
-                        secondary = theme.secondary,
-                        onClick = {
-                            activeSection = if (activeSection == DrawerSection.DOWNLOADS) DrawerSection.NONE else DrawerSection.DOWNLOADS
-                        }
-                    )
-
-                    Button3D(
-                        text = "🎨",
-                        primary = Color(0xFFEC4899),
-                        secondary = Color(0xFFF59E0B),
-                        onClick = {
-                            activeSection = if (activeSection == DrawerSection.THEME) DrawerSection.NONE else DrawerSection.THEME
-                        }
-                    )
-
-                    Button3D(
-                        text = "↻",
-                        primary = Color(0xFF10B981),
-                        secondary = Color(0xFF059669),
-                        onClick = {
-                            activeSection = if (activeSection == DrawerSection.UPDATES) DrawerSection.NONE else DrawerSection.UPDATES
-                        }
-                    )
+                if (!bottomBarEnabled) {
+                    omniboxBar()
                 }
 
                 if (isPageLoading && activeSection == DrawerSection.NONE) {
                     LinearProgressIndicator(
                         progress = { (pageProgress.coerceIn(5, 100)) / 100f },
-                        color = theme.accent,
-                        trackColor = theme.deep,
+                        color = effectiveAccent,
+                        trackColor = effectiveDeep,
                         modifier = Modifier.fillMaxWidth().height(3.dp)
                     )
                 }
 
-                // Main Content Area
+                // Main Viewport
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     activeTab?.let { tab ->
                         AndroidView(
                             factory = { ctx ->
                                 WebView(ctx).apply {
                                     settings.javaScriptEnabled = true
-                                    settings.domStorageEnabled = true
-                                    settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                    settings.domStorageEnabled = !tab.isIncognito
+                                    settings.cacheMode = if (tab.isIncognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
                                     settings.allowFileAccess = false
                                     settings.allowContentAccess = false
                                     @Suppress("DEPRECATION")
                                     settings.allowFileAccessFromFileURLs = false
                                     @Suppress("DEPRECATION")
                                     settings.allowUniversalAccessFromFileURLs = false
+                                    settings.setGeolocationEnabled(false)
+                                    @Suppress("DEPRECATION")
+                                    settings.saveFormData = false
                                     settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                         settings.safeBrowsingEnabled = true
@@ -424,6 +520,22 @@ fun PKBrowserMobileApp(downloader: MultiConnectionDownloader) {
                                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                             val next = request?.url?.toString() ?: return true
                                             return !SecurityGuard.isAllowedWebNavigation(next)
+                                        }
+
+                                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                            if (!shieldEnabled) return null
+                                            val reqUrl = request?.url?.toString() ?: return null
+                                            val originHost = runCatching { URL(tab.url).host.lowercase() }.getOrNull()
+                                            if (SecurityGuard.isBlockedTrackerOrSubresourceSSRF(reqUrl, originHost)) {
+                                                blockedCount++
+                                                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                                            }
+                                            return null
+                                        }
+
+                                        override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                                            // Strictly cancel on invalid SSL certificates (MITM protection)
+                                            handler?.cancel()
                                         }
 
                                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -440,6 +552,10 @@ fun PKBrowserMobileApp(downloader: MultiConnectionDownloader) {
                                             val title = view?.title ?: "Page"
                                             val idx = tabs.indexOfFirst { it.id == tab.id }
                                             if (idx >= 0) tabs[idx] = tabs[idx].copy(title = title)
+                                            if (!tab.isIncognito && !url.isNullOrBlank() && url.startsWith("http")) {
+                                                history.add(0, BookmarkEntry(title, url))
+                                                if (history.size > 100) history.removeAt(history.lastIndex)
+                                            }
                                         }
                                     }
 
@@ -466,21 +582,58 @@ fun PKBrowserMobileApp(downloader: MultiConnectionDownloader) {
                                     if (idx >= 0) tabs[idx] = tabs[idx].copy(webView = this)
                                 }
                             },
-                            update = { wv ->
-                                if (wv.url != tab.url && !isPageLoading) {
-                                    // Keep active tab synced
-                                }
-                            },
                             modifier = Modifier.fillMaxSize()
                         )
                     }
 
                     if (isPageLoading && activeSection == DrawerSection.NONE) {
-                        SkeletonLoaderBox(theme.surface, theme.accent)
+                        SkeletonLoaderBox(effectiveSurface, effectiveAccent)
                     }
 
-                    // Overlay Drawer Panels
                     when (activeSection) {
+                        DrawerSection.TABS -> TabsGridPanel(
+                            theme = theme,
+                            tabs = tabs,
+                            activeIndex = activeTabIndex,
+                            onSelectTab = { idx ->
+                                activeTabIndex = idx
+                                urlText = tabs[idx].url
+                                activeSection = DrawerSection.NONE
+                            },
+                            onCloseTab = { idx ->
+                                if (tabs.size > 1) {
+                                    tabs[idx].webView?.destroy()
+                                    tabs.removeAt(idx)
+                                    activeTabIndex = activeTabIndex.coerceAtMost(tabs.lastIndex)
+                                    urlText = tabs[activeTabIndex].url
+                                }
+                            },
+                            onNewTab = { incognito ->
+                                tabs.add(BrowserTab(title = if (incognito) "Private" else "Google", isIncognito = incognito))
+                                activeTabIndex = tabs.lastIndex
+                                urlText = tabs[activeTabIndex].url
+                                activeSection = DrawerSection.NONE
+                            },
+                            onClearData = {
+                                CookieManager.getInstance().removeAllCookies(null)
+                                WebStorage.getInstance().deleteAllData()
+                                history.clear()
+                                blockedCount = 0
+                            }
+                        )
+
+                        DrawerSection.BOOKMARKS -> BookmarksHistoryPanel(
+                            theme = theme,
+                            bookmarks = bookmarks,
+                            history = history,
+                            onOpenUrl = { u ->
+                                urlText = u
+                                activeTab?.webView?.loadUrl(u)
+                                activeSection = DrawerSection.NONE
+                            },
+                            onRemoveBookmark = { idx -> bookmarks.removeAt(idx) }
+                        )
+
                         DrawerSection.DOWNLOADS -> DownloadsPanel(
                             theme = theme,
                             downloads = downloads,
@@ -529,15 +682,17 @@ fun PKBrowserMobileApp(downloader: MultiConnectionDownloader) {
                             applyImagePalette = applyImagePalette,
                             swatches = extractedSwatches,
                             onSelectPreset = { theme = it },
-                            onPickGallery = { galleryLauncher.launch("image/*") },
+                            onPickGallery = {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
                             onClearWallpaper = {
                                 wallpaperBitmap = null
                                 extractedSwatches = emptyList()
                             },
                             onToggleAutoPalette = { applyImagePalette = it },
-                            onSelectSwatch = { col ->
-                                theme = theme.copy(primary = col, accent = col)
-                            }
+                            onSelectSwatch = { col -> theme = theme.copy(primary = col, accent = col) }
                         )
 
                         DrawerSection.UPDATES -> UpdatesPanel(
@@ -560,6 +715,119 @@ fun PKBrowserMobileApp(downloader: MultiConnectionDownloader) {
                         )
 
                         DrawerSection.NONE -> Unit
+                    }
+                }
+
+                if (bottomBarEnabled) {
+                    omniboxBar()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TabsGridPanel(
+    theme: PKThemePalette,
+    tabs: List<BrowserTab>,
+    activeIndex: Int,
+    onSelectTab: (Int) -> Unit,
+    onCloseTab: (Int) -> Unit,
+    onNewTab: (Boolean) -> Unit,
+    onClearData: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(theme.deep.copy(alpha = 0.96f))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button3D("+ New Tab", theme.primary, theme.secondary, { onNewTab(false) }, Modifier.weight(1f))
+            Button3D("+ Private", Color(0xFF7C3AED), Color(0xFF4C1D95), { onNewTab(true) }, Modifier.weight(1f))
+            Button3D("Wipe Data", Color(0xFF7F1D1D), Color(0xFFB91C1C), onClearData)
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(145.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            itemsIndexed(tabs) { idx, tab ->
+                val isAct = idx == activeIndex
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (tab.isIncognito) Color(0xFF1E113A) else theme.surface)
+                        .border(2.dp, if (isAct) theme.accent else Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                        .clickable { onSelectTab(idx) }
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(if (tab.isIncognito) "🕵 Private" else "Tab ${idx + 1}", color = theme.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("✕", color = Color(0xFFFCA5A5), fontSize = 13.sp, modifier = Modifier.clickable { onCloseTab(idx) })
+                    }
+                    Text(tab.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(tab.url, color = Color(0xFF94A3B8), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BookmarksHistoryPanel(
+    theme: PKThemePalette,
+    bookmarks: List<BookmarkEntry>,
+    history: List<BookmarkEntry>,
+    onOpenUrl: (String) -> Unit,
+    onRemoveBookmark: (Int) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(theme.deep.copy(alpha = 0.96f))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("★ Bookmarks & History", color = theme.accent, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+            items(bookmarks.size) { idx ->
+                val bm = bookmarks[idx]
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(theme.surface)
+                        .clickable { onOpenUrl(bm.url) }
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(bm.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
+                        Text(bm.url, color = Color(0xFF94A3B8), fontSize = 11.sp, maxLines = 1)
+                    }
+                    Text("✕", color = Color(0xFFFCA5A5), modifier = Modifier.clickable { onRemoveBookmark(idx) }.padding(6.dp))
+                }
+            }
+            if (history.isNotEmpty()) {
+                item {
+                    Text("Recent History", color = theme.accent, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+                }
+                items(history) { item ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(theme.surface.copy(alpha = 0.7f))
+                            .clickable { onOpenUrl(item.url) }
+                            .padding(10.dp)
+                    ) {
+                        Text(item.title, color = Color.White, fontSize = 12.sp, maxLines = 1)
+                        Text(item.url, color = Color(0xFF94A3B8), fontSize = 10.sp, maxLines = 1)
                     }
                 }
             }

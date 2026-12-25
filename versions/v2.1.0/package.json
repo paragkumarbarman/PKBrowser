@@ -1,0 +1,70 @@
+{
+  "name": "pkbrowser",
+  "productName": "PKBrowser",
+  "version": "2.1.0",
+  "description": "PKBrowser - Security-hardened 3D desktop web browser with 6x multi-connection download accelerator, Chrome extensions & gallery theme palette engine",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/security.test.js && node test/downloader.test.js",
+    "build:win": "electron-builder --win"
+  },
+  "keywords": [
+    "browser",
+    "electron",
+    "download-accelerator",
+    "multi-connection",
+    "pkbrowser"
+  ],
+  "author": "PARAG KUMAR BARMAN",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "41.7.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.pkbrowser.app",
+    "productName": "PKBrowser",
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "build/icon.png",
+      "build/icon.ico",
+      "package.json"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "PKBrowser",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "artifactName": "PKBrowser-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "PKBrowser-Portable-${version}.${ext}"
+    }
+  }
+}
